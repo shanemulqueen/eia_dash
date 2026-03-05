@@ -1,12 +1,14 @@
 """
 app.py — EIA Form 860m Renewable Capacity Dashboard
 
-Stacked bar chart of renewable generation capacity additions (online + planned)
-over a 5-year window (3 years back, 2 years forward), with filtering by
-state, balancing authority, and technology set.
+Stacked bar chart of cumulative installed renewable generation capacity
+over a configurable date range, with filtering by state, balancing
+authority, and technology set.
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 import pandas as pd
 import plotly.graph_objs as go
@@ -19,36 +21,20 @@ from data_loader import (
     WINDOW_END,
     WINDOW_START,
     _RAW_DF,
+    build_cumulative_matrix,
 )
 
 # ---------------------------------------------------------------------------
-# Startup: build cached, window-filtered base dataset
+# Startup: build dropdown option lists from full raw dataset
 # ---------------------------------------------------------------------------
-_DF = _RAW_DF.copy()
-
-# Ensure op_date is datetime for comparison
-if not _DF.empty and "op_date" in _DF.columns:
-    _DF["op_date"] = pd.to_datetime(_DF["op_date"])
-
-# Apply date window
-_WINDOW_DF = (
-    _DF[
-        (_DF["op_date"] >= pd.Timestamp(WINDOW_START))
-        & (_DF["op_date"] <= pd.Timestamp(WINDOW_END))
-    ].copy()
-    if not _DF.empty
-    else pd.DataFrame()
-)
-
-# Build dropdown option lists from the window-filtered data
 def _sorted_options(series: pd.Series) -> list[dict]:
     values = sorted(series.dropna().astype(str).unique())
     return [{"label": v, "value": v} for v in values if v.strip()]
 
 
-_STATE_OPTIONS = _sorted_options(_WINDOW_DF.get("State", pd.Series(dtype=str)))
+_STATE_OPTIONS = _sorted_options(_RAW_DF.get("State", pd.Series(dtype=str)))
 _BA_OPTIONS = _sorted_options(
-    _WINDOW_DF.get("Balancing Authority Code", pd.Series(dtype=str))
+    _RAW_DF.get("Balancing Authority Code", pd.Series(dtype=str))
 )
 
 # ---------------------------------------------------------------------------
@@ -59,10 +45,8 @@ app = Dash(__name__, title="EIA 860m Capacity Dashboard")
 app.layout = html.Div(
     style={"fontFamily": "sans-serif", "maxWidth": "1400px", "margin": "0 auto", "padding": "16px"},
     children=[
-        html.H2("EIA Form 860m — Renewable Capacity Additions", style={"marginBottom": "8px"}),
+        html.H2("EIA Form 860m — Cumulative Installed Renewable Capacity", style={"marginBottom": "8px"}),
         html.P(
-            f"Showing capacity additions from {WINDOW_START.strftime('%b %Y')} "
-            f"to {WINDOW_END.strftime('%b %Y')}  |  "
             f"Source files: {len(data_loader.get_all_xlsx_paths())} Excel file(s) loaded",
             style={"color": "#666", "marginBottom": "16px"},
         ),
@@ -115,6 +99,30 @@ app.layout = html.Div(
                         ),
                     ],
                 ),
+                html.Div(
+                    style={"flex": "0 0 auto"},
+                    children=[
+                        html.Label("Start date", style={"fontWeight": "bold"}),
+                        dcc.Input(
+                            id="start-date",
+                            type="month",
+                            value=WINDOW_START.strftime("%Y-%m"),
+                            style={"padding": "4px"},
+                        ),
+                    ],
+                ),
+                html.Div(
+                    style={"flex": "0 0 auto"},
+                    children=[
+                        html.Label("End date", style={"fontWeight": "bold"}),
+                        dcc.Input(
+                            id="end-date",
+                            type="month",
+                            value=WINDOW_END.strftime("%Y-%m"),
+                            style={"padding": "4px"},
+                        ),
+                    ],
+                ),
             ],
         ),
 
@@ -135,82 +143,67 @@ app.layout = html.Div(
     Input("state-dropdown", "value"),
     Input("ba-dropdown", "value"),
     Input("tech-filter-radio", "value"),
+    Input("start-date", "value"),
+    Input("end-date", "value"),
 )
 def update_chart(
     selected_states: list[str] | None,
     selected_bas: list[str] | None,
     tech_filter: str,
+    start_date_str: str | None,
+    end_date_str: str | None,
 ) -> tuple[go.Figure, str]:
 
-    if _WINDOW_DF.empty:
+    if _RAW_DF.empty:
         fig = go.Figure()
         fig.update_layout(title="No data loaded — run fetcher.py to download files.")
         return fig, "No data available."
 
-    df = _WINDOW_DF.copy()
+    # -- Parse date range --
+    try:
+        start_date = date.fromisoformat(start_date_str + "-01") if start_date_str else WINDOW_START
+    except (ValueError, TypeError):
+        start_date = WINDOW_START
+    try:
+        end_date = date.fromisoformat(end_date_str + "-01") if end_date_str else WINDOW_END
+    except (ValueError, TypeError):
+        end_date = WINDOW_END
 
-    # -- State filter --
+    # -- Apply state / BA / tech filters to full raw dataset --
+    df = _RAW_DF.copy()
+
     if selected_states:
         df = df[df["State"].astype(str).isin(selected_states)]
 
-    # -- BA filter --
     if selected_bas:
         df = df[df["Balancing Authority Code"].astype(str).isin(selected_bas)]
 
-    # -- Technology filter --
     if tech_filter == "renewables":
         df = df[df["Technology_display"].isin(RENEWABLE_TECHS)]
 
-    # -- Capacity column --
-    cap_col = "Nameplate Capacity (MW)"
-    if cap_col not in df.columns:
-        # Try to find a capacity-like column
-        candidates = [c for c in df.columns if "capacity" in c.lower() and "mw" in c.lower()]
-        cap_col = candidates[0] if candidates else None
+    # -- Build cumulative matrix --
+    cumulative = build_cumulative_matrix(df, start_date, end_date)
 
-    if cap_col is None or df.empty:
-        fig = go.Figure()
-        fig.update_layout(title="No matching records for selected filters.")
-        summary = "0 records — adjust filters."
-        return fig, summary
-
-    df[cap_col] = pd.to_numeric(df[cap_col], errors="coerce")
-    df = df[df[cap_col].notna() & (df[cap_col] > 0)]
-
-    # -- Group by month + technology --
-    grouped = (
-        df.groupby(["op_date", "Technology_display"])[cap_col]
-        .sum()
-        .reset_index()
-    )
-    grouped.rename(columns={cap_col: "MW"}, inplace=True)
-
-    if grouped.empty:
+    if cumulative.empty or cumulative.shape[1] == 0:
         fig = go.Figure()
         fig.update_layout(title="No matching records for selected filters.")
         return fig, "0 records — adjust filters."
 
-    # -- Technology ordering: largest total capacity at bottom --
-    tech_totals = grouped.groupby("Technology_display")["MW"].sum().sort_values(ascending=False)
-    tech_order = tech_totals.index.tolist()  # first = largest = bottom of stack
-
-    # Pivot for easy trace building
-    pivot = grouped.pivot_table(
-        index="op_date", columns="Technology_display", values="MW", aggfunc="sum"
-    ).fillna(0)
-    pivot = pivot.reindex(columns=tech_order, fill_value=0)
-    pivot = pivot.sort_index()
+    # -- Technology ordering: largest total at bottom of stack --
+    tech_totals = cumulative.sum().sort_values(ascending=False)
+    tech_order = tech_totals.index.tolist()
+    cumulative = cumulative.reindex(columns=tech_order, fill_value=0)
 
     # -- Build stacked bar traces --
     traces = []
     colors = _tech_colors(tech_order)
     for tech in tech_order:
-        if tech not in pivot.columns:
+        if tech not in cumulative.columns:
             continue
         traces.append(
             go.Bar(
-                x=pivot.index,
-                y=pivot[tech],
+                x=cumulative.index,
+                y=cumulative[tech],
                 name=tech,
                 marker_color=colors.get(tech),
             )
@@ -250,7 +243,7 @@ def update_chart(
             tickformat="%b %Y",
             tickangle=-45,
         ),
-        yaxis=dict(title="Nameplate Capacity (MW)"),
+        yaxis=dict(title="Cumulative Installed Capacity (MW)"),
         shapes=shapes,
         annotations=annotations,
         margin=dict(l=60, r=200, t=40, b=80),
@@ -260,13 +253,10 @@ def update_chart(
     fig = go.Figure(data=traces, layout=layout)
 
     # -- Summary text --
-    total_mw = grouped["MW"].sum()
-    record_count = len(df)
-    tab_counts = df["_source_tab"].value_counts().to_dict() if "_source_tab" in df.columns else {}
-    tab_str = ", ".join(f"{v} {k}" for k, v in tab_counts.items())
+    total_mw_at_end = cumulative.iloc[-1].sum() if not cumulative.empty else 0
     summary = (
-        f"{record_count:,} records ({tab_str})  |  "
-        f"Total: {total_mw:,.0f} MW"
+        f"{start_date.strftime('%b %Y')} – {end_date.strftime('%b %Y')}  |  "
+        f"Total installed at end of window: {total_mw_at_end:,.0f} MW"
     )
 
     return fig, summary
@@ -292,7 +282,6 @@ def _tech_colors(techs: list[str]) -> dict[str, str]:
         "Petroleum Liquids": "#2d3436",
         "Coal": "#212121",
     }
-    # For any tech not in the palette, assign from a fallback sequence
     fallback = [
         "#00b894", "#00cec9", "#6c5ce7", "#fdcb6e", "#e17055",
         "#74b9ff", "#a29bfe", "#fd79a8", "#55efc4", "#ffeaa7",

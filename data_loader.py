@@ -25,12 +25,29 @@ WINDOW_END = TODAY + relativedelta(years=2)
 # ---------------------------------------------------------------------------
 # File discovery
 # ---------------------------------------------------------------------------
-LEGACY_DIRS = [
-    os.path.expanduser("~/Github/2018"),
-    os.path.expanduser("~/Github/2019"),
-    os.path.expanduser("~/Github/2020"),
-]
-NEW_DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+
+# Columns we actually need — everything else is skipped at read time
+_NEEDED_COLS = frozenset({
+    "State",        # older files
+    "Plant State",  # newer files (renamed to "State" after load)
+    "Balancing Authority Code",
+    "Technology",
+    "Energy Source Code",
+    "Nameplate Capacity (MW)",
+    "Operating Month",
+    "Operating Year",
+    # Planned tab column name variants (renamed after load)
+    "Planned Operation Month",
+    "Planned Operation Year",
+    "Planned Operating Month",
+    "Planned Operating Year",
+})
+
+# Column renames applied after reading each tab
+_COL_RENAME = {"Plant State": "State"}
+
+_CACHE_PATH = os.path.join(DATA_DIR, "_cache.parquet")
 
 RENEWABLE_TECHS = {
     "Solar Photovoltaic",
@@ -59,23 +76,44 @@ PLANNED_RENAME = {
 
 
 def get_all_xlsx_paths() -> list[str]:
-    """Return sorted list of all 860m Excel file paths from legacy dirs + ./data."""
-    paths = []
-    for d in LEGACY_DIRS:
-        paths.extend(glob.glob(os.path.join(d, "*generator*.xlsx")))
-    paths.extend(glob.glob(os.path.join(NEW_DATA_DIR, "*generator*.xlsx")))
-    return sorted(set(paths))
+    """Return sorted list of all 860m Excel file paths from ./data."""
+    return sorted(glob.glob(os.path.join(DATA_DIR, "*generator*.xlsx")))
 
 
 def _read_tab(path: str, sheet_name: str) -> pd.DataFrame | None:
-    """Read a single tab from an 860m Excel file, normalizing header names."""
+    """Read a single tab, loading only needed columns.
+
+    Uses a fast nrows=0 probe to detect the correct header row (older files
+    use row 1; newer files that add a title row use row 2), then reads the
+    full data with usecols to skip unused columns.
+    """
+    header_row = None
+    for h in (1, 2):
+        try:
+            probe = pd.read_excel(path, sheet_name=sheet_name, header=h, nrows=2)
+        except Exception:
+            continue
+        cols = [str(c).strip() for c in probe.columns]
+        unnamed = sum(1 for c in cols if c.startswith("Unnamed:"))
+        if unnamed < len(cols) / 2:
+            header_row = h
+            break
+
+    if header_row is None:
+        return None
+
     try:
-        df = pd.read_excel(path, sheet_name=sheet_name, header=1)
+        df = pd.read_excel(
+            path,
+            sheet_name=sheet_name,
+            header=header_row,
+            usecols=lambda c: str(c).strip() in _NEEDED_COLS,
+        )
     except Exception:
         return None
 
-    # Normalize headers: strip whitespace and leading/trailing newlines (2018 files)
     df.columns = [str(c).strip() for c in df.columns]
+    df = df.rename(columns=_COL_RENAME)
     return df
 
 
@@ -168,14 +206,87 @@ def normalize_technology(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def build_cumulative_matrix(
+    df: pd.DataFrame,
+    start_date: date,
+    end_date: date,
+) -> pd.DataFrame:
+    """
+    Build a cumulative installed capacity matrix.
+
+    Index: monthly timestamps (freq='MS') from start_date to end_date.
+    Columns: Technology_display values present in df.
+    Values: cumulative sum of Nameplate Capacity (MW) where op_date <= month.
+
+    Accumulation starts from the earliest op_date in df so pre-window
+    capacity is correctly included.
+    """
+    cap_col = "Nameplate Capacity (MW)"
+    months = pd.date_range(start=start_date, end=end_date, freq="MS")
+
+    if df.empty or cap_col not in df.columns:
+        return pd.DataFrame(index=months)
+
+    df = df.copy()
+    df[cap_col] = pd.to_numeric(df[cap_col], errors="coerce")
+    df = df[df[cap_col].notna() & (df[cap_col] > 0)]
+
+    if df.empty:
+        return pd.DataFrame(index=months)
+
+    # Monthly additions per (month, tech)
+    monthly = (
+        df.groupby(["op_date", "Technology_display"])[cap_col]
+        .sum()
+        .unstack(fill_value=0)
+    )
+
+    # Extend index from earliest data point through end_date to capture all history
+    full_range = pd.date_range(
+        start=monthly.index.min(),
+        end=pd.Timestamp(end_date),
+        freq="MS",
+    )
+    monthly = monthly.reindex(full_range, fill_value=0)
+
+    # Cumulative installed capacity
+    cumulative = monthly.cumsum()
+
+    # Slice to requested display window
+    return cumulative.loc[
+        (cumulative.index >= pd.Timestamp(start_date))
+        & (cumulative.index <= pd.Timestamp(end_date))
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Module-level cache — loaded once at import time
 # ---------------------------------------------------------------------------
 def _build_cache() -> pd.DataFrame:
+    # Return parquet cache if it exists and is newer than all source files
+    if os.path.exists(_CACHE_PATH):
+        try:
+            source_files = get_all_xlsx_paths()
+            cache_mtime = os.path.getmtime(_CACHE_PATH)
+            if source_files and all(os.path.getmtime(f) < cache_mtime for f in source_files):
+                print("[data_loader] Loading from parquet cache...")
+                return pd.read_parquet(_CACHE_PATH)
+        except Exception:
+            pass  # Fall through to rebuild
+
     try:
         raw = load_all_data()
         raw = build_op_date(raw)
         raw = normalize_technology(raw)
+        try:
+            save = raw.copy()
+            cap_col = "Nameplate Capacity (MW)"
+            if cap_col in save.columns:
+                save[cap_col] = pd.to_numeric(save[cap_col], errors="coerce")
+            save.to_parquet(_CACHE_PATH, index=False)
+            print(f"[data_loader] Cache saved → {_CACHE_PATH}")
+        except Exception as e:
+            print(f"[data_loader] Warning: could not save cache: {e}")
         return raw
     except FileNotFoundError as exc:
         print(f"[data_loader] WARNING: {exc}")
