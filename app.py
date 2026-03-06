@@ -8,11 +8,12 @@ authority, and technology set.
 
 from __future__ import annotations
 
+import os
 from datetime import date
 
 import pandas as pd
 import plotly.graph_objs as go
-from dash import Dash, Input, Output, dcc, html
+from dash import Dash, Input, Output, clientside_callback, dcc, html
 
 import data_loader
 from data_loader import (
@@ -22,6 +23,14 @@ from data_loader import (
     WINDOW_START,
     _RAW_DF,
     build_cumulative_matrix,
+)
+from forecast import FORECAST_PATH
+
+# ---------------------------------------------------------------------------
+# Module-level forecast load
+# ---------------------------------------------------------------------------
+_FORECAST_DF: pd.DataFrame = (
+    pd.read_parquet(FORECAST_PATH) if os.path.exists(FORECAST_PATH) else pd.DataFrame()
 )
 
 # ---------------------------------------------------------------------------
@@ -126,11 +135,21 @@ app.layout = html.Div(
             ],
         ),
 
-        # --- Chart ---
+        # --- Capacity chart ---
         dcc.Graph(id="capacity-chart", style={"height": "600px"}),
 
         # --- Summary ---
         html.Div(id="data-summary", style={"color": "#555", "marginTop": "8px"}),
+
+        # --- Generation chart ---
+        html.H3(
+            "Estimated Monthly Generation (MWh)",
+            style={"marginTop": "32px", "marginBottom": "4px"},
+        ),
+        dcc.Graph(id="generation-chart", style={"height": "600px"}),
+
+        # Store for linked legend state
+        dcc.Store(id="legend-visibility"),
     ],
 )
 
@@ -139,6 +158,7 @@ app.layout = html.Div(
 # ---------------------------------------------------------------------------
 @app.callback(
     Output("capacity-chart", "figure"),
+    Output("generation-chart", "figure"),
     Output("data-summary", "children"),
     Input("state-dropdown", "value"),
     Input("ba-dropdown", "value"),
@@ -152,12 +172,15 @@ def update_chart(
     tech_filter: str,
     start_date_str: str | None,
     end_date_str: str | None,
-) -> tuple[go.Figure, str]:
+) -> tuple[go.Figure, go.Figure, str]:
+
+    empty_gen_fig = go.Figure()
+    empty_gen_fig.update_layout(title="No generation forecast available.")
 
     if _RAW_DF.empty:
         fig = go.Figure()
         fig.update_layout(title="No data loaded — run fetcher.py to download files.")
-        return fig, "No data available."
+        return fig, empty_gen_fig, "No data available."
 
     # -- Parse date range --
     try:
@@ -187,7 +210,7 @@ def update_chart(
     if cumulative.empty or cumulative.shape[1] == 0:
         fig = go.Figure()
         fig.update_layout(title="No matching records for selected filters.")
-        return fig, "0 records — adjust filters."
+        return fig, empty_gen_fig, "0 records — adjust filters."
 
     # -- Technology ordering: largest total at bottom of stack --
     tech_totals = cumulative.sum().sort_values(ascending=False)
@@ -252,6 +275,12 @@ def update_chart(
 
     fig = go.Figure(data=traces, layout=layout)
 
+    # -- Generation chart --
+    gen_fig = _build_generation_figure(
+        selected_states, selected_bas, tech_filter,
+        start_date, end_date, tech_order, colors,
+    )
+
     # -- Summary text --
     total_mw_at_end = cumulative.iloc[-1].sum() if not cumulative.empty else 0
     summary = (
@@ -259,7 +288,104 @@ def update_chart(
         f"Total installed at end of window: {total_mw_at_end:,.0f} MW"
     )
 
-    return fig, summary
+    return fig, gen_fig, summary
+
+
+def _build_generation_figure(
+    selected_states: list[str] | None,
+    selected_bas: list[str] | None,
+    tech_filter: str,
+    start_date: date,
+    end_date: date,
+    tech_order: list[str],
+    colors: dict[str, str],
+) -> go.Figure:
+    """Build stacked bar figure for estimated monthly generation."""
+    if _FORECAST_DF.empty:
+        fig = go.Figure()
+        fig.update_layout(title="Generation forecast not built — run forecast.py.")
+        return fig
+
+    fdf = _FORECAST_DF.copy()
+
+    # Apply the same filters as capacity chart
+    if selected_states:
+        fdf = fdf[fdf["State"].astype(str).isin(selected_states)]
+    if selected_bas:
+        fdf = fdf[fdf["Balancing Authority Code"].astype(str).isin(selected_bas)]
+    if tech_filter == "renewables":
+        fdf = fdf[fdf["Technology_display"].isin(RENEWABLE_TECHS)]
+
+    # Restrict to display date window
+    fdf = fdf[
+        (fdf["period"] >= pd.Timestamp(start_date))
+        & (fdf["period"] <= pd.Timestamp(end_date))
+    ]
+
+    if fdf.empty:
+        fig = go.Figure()
+        fig.update_layout(title="No generation data for selected filters.")
+        return fig
+
+    # Aggregate to (period, Technology_display)
+    gen_monthly = (
+        fdf.groupby(["period", "Technology_display"])["estimated_gen_mwh"]
+        .sum()
+        .unstack(fill_value=0)
+    )
+
+    # Use same tech ordering as capacity chart; keep only techs present here
+    ordered = [t for t in tech_order if t in gen_monthly.columns]
+    # Add any techs in gen not in capacity order
+    extras = [t for t in gen_monthly.columns if t not in ordered]
+    ordered = ordered + extras
+    gen_monthly = gen_monthly.reindex(columns=ordered, fill_value=0)
+
+    today_ts = pd.Timestamp(TODAY)
+    shapes = [
+        dict(
+            type="line",
+            x0=today_ts, x1=today_ts,
+            y0=0, y1=1, yref="paper",
+            line=dict(color="#333", width=1.5, dash="dash"),
+        )
+    ]
+    annotations = [
+        dict(
+            x=today_ts, y=1, yref="paper",
+            text="Today", showarrow=False,
+            xanchor="left", font=dict(size=11, color="#333"),
+        )
+    ]
+
+    gen_traces = []
+    for tech in ordered:
+        if tech not in gen_monthly.columns:
+            continue
+        gen_traces.append(
+            go.Bar(
+                x=gen_monthly.index,
+                y=gen_monthly[tech],
+                name=tech,
+                marker_color=colors.get(tech),
+                legendgroup=tech,
+                showlegend=True,
+            )
+        )
+
+    gen_layout = go.Layout(
+        barmode="stack",
+        hovermode="x unified",
+        legend=dict(orientation="v", x=1.01, y=1, xanchor="left"),
+        xaxis=dict(title="Month", tickformat="%b %Y", tickangle=-45),
+        yaxis=dict(title="Estimated Generation (MWh)"),
+        shapes=shapes,
+        annotations=annotations,
+        margin=dict(l=60, r=200, t=40, b=80),
+        height=600,
+    )
+
+    return go.Figure(data=gen_traces, layout=gen_layout)
 
 
 def _tech_colors(techs: list[str]) -> dict[str, str]:
@@ -295,6 +421,66 @@ def _tech_colors(techs: list[str]) -> dict[str, str]:
             result[tech] = fallback[fi % len(fallback)]
             fi += 1
     return result
+
+
+# ---------------------------------------------------------------------------
+# Linked legend: clicking legend on capacity chart mirrors to generation chart
+# ---------------------------------------------------------------------------
+clientside_callback(
+    """
+    function(restyleData, genFigure) {
+        if (!restyleData || !genFigure || !genFigure.data) {
+            return window.dash_clientside.no_update;
+        }
+        var update = restyleData[0];
+        var indices = restyleData[1];
+        if (!update || !('visible' in update)) {
+            return window.dash_clientside.no_update;
+        }
+        var fig = JSON.parse(JSON.stringify(genFigure));
+        indices.forEach(function(i, j) {
+            if (i < fig.data.length) {
+                fig.data[i].visible = Array.isArray(update.visible)
+                    ? update.visible[j]
+                    : update.visible;
+            }
+        });
+        return fig;
+    }
+    """,
+    Output("generation-chart", "figure"),
+    Input("capacity-chart", "restyleData"),
+    Input("generation-chart", "figure"),
+    prevent_initial_call=True,
+)
+
+clientside_callback(
+    """
+    function(restyleData, capFigure) {
+        if (!restyleData || !capFigure || !capFigure.data) {
+            return window.dash_clientside.no_update;
+        }
+        var update = restyleData[0];
+        var indices = restyleData[1];
+        if (!update || !('visible' in update)) {
+            return window.dash_clientside.no_update;
+        }
+        var fig = JSON.parse(JSON.stringify(capFigure));
+        indices.forEach(function(i, j) {
+            if (i < fig.data.length) {
+                fig.data[i].visible = Array.isArray(update.visible)
+                    ? update.visible[j]
+                    : update.visible;
+            }
+        });
+        return fig;
+    }
+    """,
+    Output("capacity-chart", "figure"),
+    Input("generation-chart", "restyleData"),
+    Input("capacity-chart", "figure"),
+    prevent_initial_call=True,
+)
 
 
 if __name__ == "__main__":

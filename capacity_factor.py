@@ -43,12 +43,13 @@ def days_in_month(dt: pd.Timestamp) -> int:
 def _weighted_avg_date(group: pd.DataFrame) -> pd.Timestamp:
     """Capacity-weighted average op_date as Timestamp."""
     cap = group["Nameplate Capacity (MW)"].fillna(0)
-    op_ts = group["op_date"].astype("int64")
     total_cap = cap.sum()
     if total_cap == 0:
         return group["op_date"].min()
-    weighted = (op_ts * cap).sum() / total_cap
-    return pd.Timestamp(int(weighted))
+    epoch = pd.Timestamp("1970-01-01")
+    op_s = (pd.to_datetime(group["op_date"]) - epoch).dt.total_seconds()
+    weighted_s = (op_s * cap).sum() / total_cap
+    return epoch + pd.Timedelta(seconds=weighted_s)
 
 
 # ---------------------------------------------------------------------------
