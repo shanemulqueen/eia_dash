@@ -29,6 +29,8 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
 # Columns we actually need — everything else is skipped at read time
 _NEEDED_COLS = frozenset({
+    "Plant ID",
+    "Generator ID",
     "State",        # older files
     "Plant State",  # newer files (renamed to "State" after load)
     "Balancing Authority Code",
