@@ -24,6 +24,7 @@ from data_loader import (
     _RAW_DF,
     build_cumulative_matrix,
 )
+from capacity_factor import AGE_LABELS
 from forecast import FORECAST_PATH
 
 # ---------------------------------------------------------------------------
@@ -146,6 +147,20 @@ app.layout = html.Div(
             "Estimated Monthly Generation (MWh)",
             style={"marginTop": "32px", "marginBottom": "4px"},
         ),
+        html.Div(
+            style={"marginBottom": "8px"},
+            children=[
+                html.Label("Facility Age", style={"fontWeight": "bold", "marginRight": "12px"}),
+                dcc.Checklist(
+                    id="age-bucket-checklist",
+                    options=[{"label": a, "value": a} for a in AGE_LABELS],
+                    value=AGE_LABELS,
+                    inline=True,
+                    inputStyle={"marginRight": "4px"},
+                    labelStyle={"marginRight": "16px"},
+                ),
+            ],
+        ),
         dcc.Graph(id="generation-chart", style={"height": "600px"}),
 
     ],
@@ -163,6 +178,7 @@ app.layout = html.Div(
     Input("tech-filter-radio", "value"),
     Input("start-date", "value"),
     Input("end-date", "value"),
+    Input("age-bucket-checklist", "value"),
 )
 def update_chart(
     selected_states: list[str] | None,
@@ -170,6 +186,7 @@ def update_chart(
     tech_filter: str,
     start_date_str: str | None,
     end_date_str: str | None,
+    selected_ages: list[str] | None,
 ) -> tuple[go.Figure, go.Figure, str]:
 
     empty_gen_fig = go.Figure()
@@ -276,7 +293,7 @@ def update_chart(
     # -- Generation chart --
     gen_fig = _build_generation_figure(
         selected_states, selected_bas, tech_filter,
-        start_date, end_date, tech_order, colors,
+        start_date, end_date, tech_order, colors, selected_ages,
     )
 
     # -- Summary text --
@@ -297,6 +314,7 @@ def _build_generation_figure(
     end_date: date,
     tech_order: list[str],
     colors: dict[str, str],
+    selected_ages: list[str] | None = None,
 ) -> go.Figure:
     """Build stacked bar figure for estimated monthly generation."""
     if _FORECAST_DF.empty:
@@ -313,6 +331,8 @@ def _build_generation_figure(
         fdf = fdf[fdf["Balancing Authority Code"].astype(str).isin(selected_bas)]
     if tech_filter == "renewables":
         fdf = fdf[fdf["Technology_display"].isin(RENEWABLE_TECHS)]
+    if selected_ages:
+        fdf = fdf[fdf["age_bucket"].isin(selected_ages)]
 
     # Restrict to display date window
     fdf = fdf[
