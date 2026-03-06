@@ -13,7 +13,7 @@ from datetime import date
 
 import pandas as pd
 import plotly.graph_objs as go
-from dash import Dash, Input, Output, clientside_callback, dcc, html
+from dash import Dash, Input, Output, dcc, html
 
 import data_loader
 from data_loader import (
@@ -148,8 +148,6 @@ app.layout = html.Div(
         ),
         dcc.Graph(id="generation-chart", style={"height": "600px"}),
 
-        # Store for linked legend state
-        dcc.Store(id="legend-visibility"),
     ],
 )
 
@@ -423,64 +421,6 @@ def _tech_colors(techs: list[str]) -> dict[str, str]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Linked legend: clicking legend on capacity chart mirrors to generation chart
-# ---------------------------------------------------------------------------
-clientside_callback(
-    """
-    function(restyleData, genFigure) {
-        if (!restyleData || !genFigure || !genFigure.data) {
-            return window.dash_clientside.no_update;
-        }
-        var update = restyleData[0];
-        var indices = restyleData[1];
-        if (!update || !('visible' in update)) {
-            return window.dash_clientside.no_update;
-        }
-        var fig = JSON.parse(JSON.stringify(genFigure));
-        indices.forEach(function(i, j) {
-            if (i < fig.data.length) {
-                fig.data[i].visible = Array.isArray(update.visible)
-                    ? update.visible[j]
-                    : update.visible;
-            }
-        });
-        return fig;
-    }
-    """,
-    Output("generation-chart", "figure"),
-    Input("capacity-chart", "restyleData"),
-    Input("generation-chart", "figure"),
-    prevent_initial_call=True,
-)
-
-clientside_callback(
-    """
-    function(restyleData, capFigure) {
-        if (!restyleData || !capFigure || !capFigure.data) {
-            return window.dash_clientside.no_update;
-        }
-        var update = restyleData[0];
-        var indices = restyleData[1];
-        if (!update || !('visible' in update)) {
-            return window.dash_clientside.no_update;
-        }
-        var fig = JSON.parse(JSON.stringify(capFigure));
-        indices.forEach(function(i, j) {
-            if (i < fig.data.length) {
-                fig.data[i].visible = Array.isArray(update.visible)
-                    ? update.visible[j]
-                    : update.visible;
-            }
-        });
-        return fig;
-    }
-    """,
-    Output("capacity-chart", "figure"),
-    Input("generation-chart", "restyleData"),
-    Input("capacity-chart", "figure"),
-    prevent_initial_call=True,
-)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,7 @@ def build_forecast(raw_df: pd.DataFrame | None = None) -> pd.DataFrame:
 
     # --- Step 3: compute age buckets, MW buckets, hours per month ---
     expanded["op_date"] = pd.to_datetime(expanded["op_date"])
+    expanded = expanded[expanded["period"] >= expanded["op_date"]]
     expanded["age_years"] = (
         (expanded["period"] - expanded["op_date"]).dt.days / 365.25
     )
