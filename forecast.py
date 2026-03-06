@@ -93,7 +93,7 @@ def build_forecast(raw_df: pd.DataFrame | None = None) -> pd.DataFrame:
     )
     expanded["age_bucket"] = pd.cut(
         expanded["age_years"],
-        bins=[-inf, 4, 12, inf],
+        bins=[-inf, 4, 14, inf],
         labels=AGE_LABELS,
     )
     expanded["mw_bucket"] = pd.cut(

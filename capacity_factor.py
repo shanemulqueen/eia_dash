@@ -23,7 +23,7 @@ from data_loader import _RAW_DF
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-AGE_LABELS = ["0-4yr", "5-12yr", "13+yr"]
+AGE_LABELS = ["0-4yr", "5-14yr", "15+yr"]
 MW_LABELS = ["0-20MW", "20-100MW", "100+MW"]
 
 MIN_OBS_FOR_LEVEL = 10  # fall back to coarser level if n_obs < this
@@ -119,7 +119,7 @@ def compute_cf(gen: pd.DataFrame, plant_fuel: pd.DataFrame) -> pd.DataFrame:
     merged["age_years"] = (merged["period"] - merged["avg_op_date"]).dt.days / 365.25
     merged["age_bucket"] = pd.cut(
         merged["age_years"],
-        bins=[-inf, 4, 12, inf],
+        bins=[-inf, 4, 14, inf],
         labels=AGE_LABELS,
     )
     merged["mw_bucket"] = pd.cut(
