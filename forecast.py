@@ -29,8 +29,8 @@ FORECAST_PATH = os.path.join(DATA_DIR, "generation_forecast.parquet")
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-FORECAST_START = "2021-01"
-FORECAST_END = "2030-12"
+FORECAST_START = "2020-01"
+FORECAST_END = "2032-12"
 MIN_N_OBS = 10  # minimum observations to trust a CF level
 
 

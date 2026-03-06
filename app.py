@@ -117,6 +117,8 @@ app.layout = html.Div(
                             id="start-date",
                             type="month",
                             value=WINDOW_START.strftime("%Y-%m"),
+                            min="2020-01",
+                            max="2032-12",
                             style={"padding": "4px"},
                         ),
                     ],
@@ -129,6 +131,8 @@ app.layout = html.Div(
                             id="end-date",
                             type="month",
                             value=WINDOW_END.strftime("%Y-%m"),
+                            min="2020-01",
+                            max="2032-12",
                             style={"padding": "4px"},
                         ),
                     ],
@@ -148,17 +152,33 @@ app.layout = html.Div(
             style={"marginTop": "32px", "marginBottom": "4px"},
         ),
         html.Div(
-            style={"marginBottom": "8px"},
+            style={"display": "flex", "gap": "32px", "flexWrap": "wrap", "marginBottom": "8px"},
             children=[
-                html.Label("Facility Age", style={"fontWeight": "bold", "marginRight": "12px"}),
-                dcc.Checklist(
-                    id="age-bucket-checklist",
-                    options=[{"label": a, "value": a} for a in AGE_LABELS],
-                    value=AGE_LABELS,
-                    inline=True,
-                    inputStyle={"marginRight": "4px"},
-                    labelStyle={"marginRight": "16px"},
-                ),
+                html.Div(children=[
+                    html.Label("Facility Age", style={"fontWeight": "bold", "marginRight": "12px"}),
+                    dcc.Checklist(
+                        id="age-bucket-checklist",
+                        options=[{"label": a, "value": a} for a in AGE_LABELS],
+                        value=AGE_LABELS,
+                        inline=True,
+                        inputStyle={"marginRight": "4px"},
+                        labelStyle={"marginRight": "16px"},
+                    ),
+                ]),
+                html.Div(children=[
+                    html.Label("Display", style={"fontWeight": "bold", "marginRight": "12px"}),
+                    dcc.RadioItems(
+                        id="gen-display-mode",
+                        options=[
+                            {"label": "Monthly", "value": "monthly"},
+                            {"label": "Trailing 12-month sum", "value": "trailing12"},
+                        ],
+                        value="monthly",
+                        inline=True,
+                        inputStyle={"marginRight": "4px"},
+                        labelStyle={"marginRight": "16px"},
+                    ),
+                ]),
             ],
         ),
         dcc.Graph(id="generation-chart", style={"height": "600px"}),
@@ -179,6 +199,7 @@ app.layout = html.Div(
     Input("start-date", "value"),
     Input("end-date", "value"),
     Input("age-bucket-checklist", "value"),
+    Input("gen-display-mode", "value"),
 )
 def update_chart(
     selected_states: list[str] | None,
@@ -187,6 +208,7 @@ def update_chart(
     start_date_str: str | None,
     end_date_str: str | None,
     selected_ages: list[str] | None,
+    gen_display_mode: str,
 ) -> tuple[go.Figure, go.Figure, str]:
 
     empty_gen_fig = go.Figure()
@@ -293,7 +315,7 @@ def update_chart(
     # -- Generation chart --
     gen_fig = _build_generation_figure(
         selected_states, selected_bas, tech_filter,
-        start_date, end_date, tech_order, colors, selected_ages,
+        start_date, end_date, tech_order, colors, selected_ages, gen_display_mode,
     )
 
     # -- Summary text --
@@ -315,6 +337,7 @@ def _build_generation_figure(
     tech_order: list[str],
     colors: dict[str, str],
     selected_ages: list[str] | None = None,
+    display_mode: str = "monthly",
 ) -> go.Figure:
     """Build stacked bar figure for estimated monthly generation."""
     if _FORECAST_DF.empty:
@@ -351,6 +374,10 @@ def _build_generation_figure(
         .sum()
         .unstack(fill_value=0)
     )
+
+    # Apply trailing 12-month rolling sum if requested
+    if display_mode == "trailing12":
+        gen_monthly = gen_monthly.rolling(12, min_periods=12).sum()
 
     # Use same tech ordering as capacity chart; keep only techs present here
     ordered = [t for t in tech_order if t in gen_monthly.columns]
@@ -391,12 +418,31 @@ def _build_generation_figure(
             )
         )
 
+    y_label = (
+        "Trailing 12-month Generation (MWh)"
+        if display_mode == "trailing12"
+        else "Estimated Generation (MWh)"
+    )
     gen_layout = go.Layout(
         barmode="stack",
         hovermode="x unified",
         legend=dict(orientation="v", x=1.01, y=1, xanchor="left"),
-        xaxis=dict(title="Month", tickformat="%b %Y", tickangle=-45),
-        yaxis=dict(title="Estimated Generation (MWh)"),
+        xaxis=dict(
+            title="Month",
+            tickformat="%b %Y",
+            tickangle=-45,
+            type="date",
+            rangeselector=dict(
+                buttons=[
+                    dict(count=1, label="1Y", step="year", stepmode="backward"),
+                    dict(count=3, label="3Y", step="year", stepmode="backward"),
+                    dict(count=5, label="5Y", step="year", stepmode="backward"),
+                    dict(step="all", label="All"),
+                ]
+            ),
+            rangeslider=dict(visible=True, thickness=0.06),
+        ),
+        yaxis=dict(title=y_label),
         shapes=shapes,
         annotations=annotations,
         margin=dict(l=60, r=200, t=40, b=80),
