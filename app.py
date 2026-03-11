@@ -112,28 +112,15 @@ app.layout = html.Div(
                 html.Div(
                     style={"flex": "0 0 auto"},
                     children=[
-                        html.Label("Start date", style={"fontWeight": "bold"}),
-                        dcc.Input(
-                            id="start-date",
-                            type="month",
-                            value=WINDOW_START.strftime("%Y-%m"),
-                            min="2020-01",
-                            max="2032-12",
-                            style={"padding": "4px"},
-                        ),
-                    ],
-                ),
-                html.Div(
-                    style={"flex": "0 0 auto"},
-                    children=[
-                        html.Label("End date", style={"fontWeight": "bold"}),
-                        dcc.Input(
-                            id="end-date",
-                            type="month",
-                            value=WINDOW_END.strftime("%Y-%m"),
-                            min="2020-01",
-                            max="2032-12",
-                            style={"padding": "4px"},
+                        html.Label("Date range (capacity)", style={"fontWeight": "bold"}),
+                        dcc.DatePickerRange(
+                            id="capacity-date-range",
+                            start_date=WINDOW_START,
+                            end_date=WINDOW_END,
+                            min_date_allowed=date(2020, 1, 1),
+                            max_date_allowed=date(2035, 12, 31),
+                            display_format="MMM YYYY",
+                            style={"marginTop": "4px"},
                         ),
                     ],
                 ),
@@ -179,6 +166,18 @@ app.layout = html.Div(
                         labelStyle={"marginRight": "16px"},
                     ),
                 ]),
+                html.Div(children=[
+                    html.Label("Date range (generation)", style={"fontWeight": "bold"}),
+                    dcc.DatePickerRange(
+                        id="gen-date-range",
+                        start_date=WINDOW_START,
+                        end_date=WINDOW_END,
+                        min_date_allowed=date(2020, 1, 1),
+                        max_date_allowed=date(2035, 12, 31),
+                        display_format="MMM YYYY",
+                        style={"marginTop": "4px"},
+                    ),
+                ]),
             ],
         ),
         dcc.Graph(id="generation-chart", style={"height": "600px"}),
@@ -196,19 +195,23 @@ app.layout = html.Div(
     Input("state-dropdown", "value"),
     Input("ba-dropdown", "value"),
     Input("tech-filter-radio", "value"),
-    Input("start-date", "value"),
-    Input("end-date", "value"),
+    Input("capacity-date-range", "start_date"),
+    Input("capacity-date-range", "end_date"),
     Input("age-bucket-checklist", "value"),
     Input("gen-display-mode", "value"),
+    Input("gen-date-range", "start_date"),
+    Input("gen-date-range", "end_date"),
 )
 def update_chart(
     selected_states: list[str] | None,
     selected_bas: list[str] | None,
     tech_filter: str,
-    start_date_str: str | None,
-    end_date_str: str | None,
+    cap_start_str: str | None,
+    cap_end_str: str | None,
     selected_ages: list[str] | None,
     gen_display_mode: str,
+    gen_start_str: str | None,
+    gen_end_str: str | None,
 ) -> tuple[go.Figure, go.Figure, str]:
 
     empty_gen_fig = go.Figure()
@@ -219,15 +222,20 @@ def update_chart(
         fig.update_layout(title="No data loaded — run fetcher.py to download files.")
         return fig, empty_gen_fig, "No data available."
 
-    # -- Parse date range --
-    try:
-        start_date = date.fromisoformat(start_date_str + "-01") if start_date_str else WINDOW_START
-    except (ValueError, TypeError):
-        start_date = WINDOW_START
-    try:
-        end_date = date.fromisoformat(end_date_str + "-01") if end_date_str else WINDOW_END
-    except (ValueError, TypeError):
-        end_date = WINDOW_END
+    # -- Parse capacity date range --
+    # DatePickerRange returns YYYY-MM-DD strings
+    def _parse_date(s: str | None, fallback: date) -> date:
+        if not s:
+            return fallback
+        try:
+            return date.fromisoformat(s[:10])
+        except (ValueError, TypeError):
+            return fallback
+
+    start_date = _parse_date(cap_start_str, WINDOW_START)
+    end_date = _parse_date(cap_end_str, WINDOW_END)
+    gen_start_date = _parse_date(gen_start_str, WINDOW_START)
+    gen_end_date = _parse_date(gen_end_str, WINDOW_END)
 
     # -- Apply state / BA / tech filters to full raw dataset --
     df = _RAW_DF.copy()
@@ -315,7 +323,7 @@ def update_chart(
     # -- Generation chart --
     gen_fig = _build_generation_figure(
         selected_states, selected_bas, tech_filter,
-        start_date, end_date, tech_order, colors, selected_ages, gen_display_mode,
+        gen_start_date, gen_end_date, tech_order, colors, selected_ages, gen_display_mode,
     )
 
     # -- Summary text --
